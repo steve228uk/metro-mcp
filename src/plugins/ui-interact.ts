@@ -94,7 +94,12 @@ export const uiInteractPlugin = definePlugin({
         return generation === undefined || currentGeneration === undefined ||
           currentGeneration === generation;
       };
-      if (!target || !logicalId || !sameId(target.id, logicalId, platform)) {
+      // The connected logical ID is opaque on Android: the device reports an inspector
+      // ID over CDP, never the adb serial, so `target.id === logicalId` can only ever
+      // hold on iOS. Requiring it here disabled React dispatch on every physical Android
+      // device. Ownership is proven by the opposite inventory check below, which is what
+      // the rule in the comment under this block actually describes.
+      if (!target || !logicalId) {
         return { target, canUseReact: false, isCurrent, isTargetCurrent };
       }
       const verifiedLogicalId = logicalId;

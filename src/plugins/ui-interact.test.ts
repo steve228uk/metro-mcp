@@ -627,6 +627,25 @@ describe('UI handler actions without native inventory', () => {
     expect(harness.evaluations).toHaveLength(0);
   });
 
+  test('dispatches React handlers on a real Android device, whose Metro ID is opaque', async () => {
+    // A physical Android device reports an opaque inspector ID over CDP, never the adb
+    // serial. Requiring the two to be equal makes every explicit `platform: 'android'`
+    // call skip the React path and fall back to the uiautomator dump.
+    const opaqueInspectorId = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+    const harness = await createAppOnlyHarness('success', true, {}, opaqueInspectorId);
+    const tool = harness.tools.get('tap_element')!;
+
+    const result = await tool.handler(tool.parameters.parse({
+      label: 'Save',
+      platform: 'android',
+    }) as Record<string, unknown>);
+
+    // The React path returns a bare confirmation; the native fallback always reports a
+    // `[backend=...]` block, so the message alone tells the two paths apart.
+    expect(harness.evaluations.length).toBeGreaterThan(0);
+    expect(result).toBe('Tapped "Save"');
+  });
+
   test('never dispatches React handlers when the connected ID is shared across platforms', async () => {
     for (const platform of ['ios', 'android'] as const) {
       const harness = await createAppOnlyHarness('success', true, {}, 'SHARED-DEVICE', true);
