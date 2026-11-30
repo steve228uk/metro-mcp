@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { definePlugin, nativeToolResult } from '../plugin.js';
 import {
   adbPrefix,
+  deviceParam,
   getConnectedDeviceTarget,
   resolveDevice,
 } from '../utils/device-discovery.js';
@@ -95,21 +96,22 @@ export const simulatorPlugin = definePlugin({
   description: 'Unified iOS simulator / Android emulator device control',
 
   async setup(ctx) {
-    const resolveTarget = (platform: 'ios' | 'android' | 'auto') =>
-      resolveDevice(ctx, platform, getConnectedDeviceTarget(ctx));
+    const resolveTarget = (platform: 'ios' | 'android' | 'auto', device?: string) =>
+      resolveDevice(ctx, platform, getConnectedDeviceTarget(ctx), undefined, device);
 
     ctx.registerTool('take_screenshot', {
       description: 'Capture a screenshot from the connected iOS simulator or Android device.',
       annotations: { openWorldHint: true },
       parameters: z.object({
         platform: z.enum(['ios', 'android', 'auto']).default('auto').describe('Target platform'),
+        device: deviceParam,
         delivery: z
           .enum(['path', 'inline'])
           .default('path')
           .describe('Return a retained temporary file path or an inline MCP image'),
       }),
-      handler: async ({ platform, delivery }) => {
-        const target = await resolveTarget(platform);
+      handler: async ({ platform, device, delivery }) => {
+        const target = await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
         const p = target.platform;
 
@@ -235,9 +237,10 @@ export const simulatorPlugin = definePlugin({
       parameters: z.object({
         certPath: z.string().describe('Path to the certificate file'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ certPath, platform }) => {
-        const target = await resolveTarget(platform);
+      handler: async ({ certPath, platform, device }) => {
+        const target = await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
         const p = target.platform;
 
@@ -256,11 +259,12 @@ export const simulatorPlugin = definePlugin({
       annotations: { readOnlyHint: true },
       parameters: z.object({
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
         filter: z.string().optional().describe('Filter string (process name for iOS, tag for Android)'),
         lines: z.number().default(50).describe('Number of log lines to return'),
       }),
-      handler: async ({ platform, filter, lines }) => {
-        const target = await resolveTarget(platform);
+      handler: async ({ platform, device, filter, lines }) => {
+        const target = await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
         const p = target.platform;
 
@@ -294,9 +298,10 @@ export const simulatorPlugin = definePlugin({
         bundleId: z.string().describe('App bundle identifier (e.g., com.example.app)'),
         appPath: z.string().optional().describe('Path to .app or .apk file (for install)'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ action, bundleId, appPath, platform }) => {
-        const target = await resolveTarget(platform);
+      handler: async ({ action, bundleId, appPath, platform, device }) => {
+        const target = await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
         const p = target.platform;
 
@@ -328,9 +333,10 @@ export const simulatorPlugin = definePlugin({
       annotations: { readOnlyHint: true },
       parameters: z.object({
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ platform }) => {
-        const target = await resolveTarget(platform);
+      handler: async ({ platform, device }) => {
+        const target = await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
         const p = target.platform;
 

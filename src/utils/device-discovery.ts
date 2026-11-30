@@ -1,5 +1,16 @@
 import { isIP } from 'node:net';
+import { z } from 'zod';
 import type { PluginContext } from '../plugin.js';
+
+export const deviceParam = z
+  .string()
+  .trim()
+  .min(1)
+  .optional()
+  .describe('Android serial or iOS simulator UDID. Selects that device (and its platform) when several are available.');
+
+const CROSS_PLATFORM_HINT = ' Pass `platform: "ios" | "android"` or `device: "<serial|udid>"` to choose one.';
+const DEVICE_HINT = ' Pass `device: "<serial|udid>"` to choose one.';
 
 /** A booted simulator as reported by CoreSimulatorService. */
 export interface BootedSimulator {
@@ -194,7 +205,11 @@ export async function resolveDevice(
   platform: 'ios' | 'android' | 'auto',
   target?: ConnectedDeviceTarget | null,
   discoveryTimeout = DEVICE_DISCOVERY_TIMEOUT_MS,
+  device?: string,
 ): Promise<ResolvedDevice | null> {
+  const requested = device?.trim();
+  if (requested) return resolveRequestedDevice(runner, platform, requested, discoveryTimeout);
+
   if (platform === 'android') {
     const devices = await discoverAndroidDevices(runner, discoveryTimeout);
     const connectedId = targetId(target);
@@ -223,7 +238,7 @@ export async function resolveDevice(
       ?? (authorized.length === 1 ? authorized[0] : undefined);
     if (!selected) {
       throw new Error(
-        `Ambiguous Android devices: ${authorized.map((device) => device.id).join(', ')}.`,
+        `Ambiguous Android devices: ${authorized.map((device) => device.id).join(', ')}.` + DEVICE_HINT,
       );
     }
     return { platform: 'android', id: selected.id, name: selected.model };
@@ -379,7 +394,8 @@ export async function resolveDevice(
     throw new Error(
       'Ambiguous available devices across iOS and Android: ' +
       `${bootedIos.map((device) => `${device.name} (${device.udid})`).join(', ')}; ` +
-      `${authorizedAndroid.map((device) => `${device.model ?? device.id} (${device.id})`).join(', ')}.`,
+      `${authorizedAndroid.map((device) => `${device.model ?? device.id} (${device.id})`).join(', ')}.` +
+      CROSS_PLATFORM_HINT,
     );
   }
   // A sole inventory is safe to use when the connected target only exposes an
@@ -405,7 +421,7 @@ export async function resolveDevice(
     }
     if (authorizedAndroid.length > 1) {
       throw new Error(
-        `Ambiguous Android devices: ${authorizedAndroid.map((device) => device.id).join(', ')}.`,
+        `Ambiguous Android devices: ${authorizedAndroid.map((device) => device.id).join(', ')}.` + DEVICE_HINT,
       );
     }
   }
@@ -413,6 +429,71 @@ export async function resolveDevice(
     throw iosResult.reason instanceof Error ? iosResult.reason : new Error(String(iosResult.reason));
   }
   return null;
+}
+
+/**
+ * A caller-named serial/UDID skips the connected-target and ambiguity
+ * heuristics, but must exist in a live inventory: never fall back to another
+ * device or switch away from an explicit platform.
+ */
+async function resolveRequestedDevice(
+  runner: DeviceDiscoveryRunner,
+  platform: 'ios' | 'android' | 'auto',
+  device: string,
+  discoveryTimeout: number,
+): Promise<ResolvedDevice> {
+  // A host without xcrun or adb simply has no devices on that platform.
+  const missingToolAsEmpty = (reason: unknown): never[] => {
+    if (isUnavailableToolError(reason)) return [];
+    throw reason;
+  };
+  const [iosResult, androidResult] = await Promise.allSettled([
+    platform === 'android'
+      ? []
+      : discoverBootedSimulators(runner, discoveryTimeout).catch(missingToolAsEmpty),
+    platform === 'ios'
+      ? []
+      : discoverAndroidDevices(runner, discoveryTimeout).catch(missingToolAsEmpty),
+  ]);
+  const ios = iosResult.status === 'fulfilled' ? findIosId(iosResult.value, device) : undefined;
+  const android = androidResult.status === 'fulfilled'
+    ? androidResult.value.find((candidate) => candidate.id === device)
+    : undefined;
+  if (ios && android) {
+    throw new Error(`Ambiguous device ID "${device}" across iOS and Android.` + CROSS_PLATFORM_HINT);
+  }
+  if (ios) return toResolvedIos(ios);
+  if (android) {
+    if (android.status !== 'device') {
+      throw new Error(
+        `Android device "${android.id}" is ${android.status}; refusing to select another device.`,
+      );
+    }
+    return { platform: 'android', id: android.id, name: android.model };
+  }
+  const failed = [
+    iosResult.status === 'rejected' ? 'iOS simulator' : null,
+    androidResult.status === 'rejected' ? 'Android device' : null,
+  ].filter(Boolean).join(' and ');
+  if (failed) {
+    throw new Error(`Unable to verify device "${device}" because ${failed} discovery failed.`);
+  }
+  const available = [
+    ...(iosResult.status === 'fulfilled' ? iosResult.value.map((sim) => sim.udid) : []),
+    ...(androidResult.status === 'fulfilled'
+      ? androidResult.value
+        .filter((candidate) => candidate.status === 'device')
+        .map((candidate) => candidate.id)
+      : []),
+  ];
+  const scope = {
+    auto: 'booted iOS simulator or Android device',
+    ios: 'booted iOS simulator',
+    android: 'Android device',
+  }[platform];
+  throw new Error(
+    `Device "${device}" is not an available ${scope}. Available: ${available.join(', ') || 'none'}.`,
+  );
 }
 
 function isUnavailableToolError(reason: unknown): boolean {
@@ -470,7 +551,8 @@ function resolveIosDevice(
     return toResolvedIos(device);
   }
   throw new Error(
-    `Ambiguous booted iOS simulators: ${devices.map((device) => `${device.name} (${device.udid})`).join(', ')}.`,
+    `Ambiguous booted iOS simulators: ${devices.map((device) => `${device.name} (${device.udid})`).join(', ')}.` +
+    DEVICE_HINT,
   );
 }
 

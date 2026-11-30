@@ -89,6 +89,8 @@ selectors are needed.
 
 ## Simulator
 
+Device-level tools (simulator, UI interaction, deep links, filesystem, permissions; not `list_simulators`) accept `platform` (`ios`, `android`, or the default `auto`) and an optional `device` (Android serial or iOS simulator UDID). A `device` selects that device and its platform directly, so it works when an iOS simulator and an Android device are both available; an unknown, offline, or other-platform `device` is an error rather than a fallback.
+
 - **`take_screenshot`** — Capture a simulator/device screenshot. Returns a retained temporary PNG path by default; set `delivery` to `inline` for a native MCP image block. Captures larger than 64 MiB are rejected and removed.
 - **`list_simulators`** — List iOS simulators and Android emulators.
 - **`install_certificate`** — Add root certificate to device.

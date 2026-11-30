@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { definePlugin, type PluginContext } from '../plugin.js';
 import {
   adbPrefix,
+  deviceParam,
   getConnectedDeviceTarget,
   resolveDevice,
 } from '../utils/device-discovery.js';
@@ -111,8 +112,9 @@ export const deeplinkPlugin = definePlugin({
   async setup(ctx) {
     const resolveTarget = (
       platform: 'ios' | 'android' | 'auto',
+      device?: string,
       connectedTarget = getConnectedDeviceTarget(ctx),
-    ) => resolveDevice(ctx, platform, connectedTarget);
+    ) => resolveDevice(ctx, platform, connectedTarget, undefined, device);
 
     ctx.registerTool('open_deeplink', {
       description: 'Open a URL or deep link on the connected iOS simulator or Android device.',
@@ -120,9 +122,10 @@ export const deeplinkPlugin = definePlugin({
       parameters: z.object({
         url: z.string().describe('URL or deep link to open (e.g., "myapp://screen/details" or "https://example.com/path")'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ url, platform }) => {
-        const target = await resolveTarget(platform);
+      handler: async ({ url, platform, device }) => {
+        const target = await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
         const p = target.platform;
 
@@ -142,9 +145,10 @@ export const deeplinkPlugin = definePlugin({
       annotations: { readOnlyHint: true },
       parameters: z.object({
         platform: z.enum(['ios', 'android', 'auto']).default('auto').describe('Target platform'),
+        device: deviceParam,
         bundleId: z.string().optional().describe('Bundle ID to check (auto-detected if not provided)'),
       }),
-      handler: async ({ platform, bundleId }) => {
+      handler: async ({ platform, device, bundleId }) => {
         const targetInfo = getConnectedDeviceTarget(ctx);
         const requestedBundleId = bundleId?.trim() ||
           (platform === 'auto' ? targetInfo?.appId?.trim() : undefined);
@@ -163,7 +167,7 @@ export const deeplinkPlugin = definePlugin({
 
         // Keep device selection and the connected app ID tied to one target
         // snapshot if Metro changes its active runtime during discovery.
-        const target = await resolveTarget(platform, targetInfo);
+        const target = await resolveTarget(platform, device, targetInfo);
         if (!target) return 'No simulator/emulator detected.';
 
         if (target.platform === 'ios') {

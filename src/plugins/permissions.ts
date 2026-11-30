@@ -3,6 +3,7 @@ import { definePlugin } from '../plugin.js';
 import { openAppSettingsExpression } from '../utils/app-settings.js';
 import {
   adbPrefix,
+  deviceParam,
   getConnectedDeviceTarget,
   resolveDevice,
   snapshotConnectedDeviceTarget,
@@ -86,6 +87,7 @@ const permissionServiceParams = z.object({
       'iOS: simctl service (calendar, contacts, contacts-limited, location, location-always, microphone, motion, photos, photos-add, media-library, reminders, siri). Android: runtime permission (e.g. "CAMERA" or "android.permission.CAMERA").'
     ),
   platform: z.enum(['ios', 'android', 'auto']).default('auto').describe('Target platform'),
+  device: deviceParam,
   bundleId: z
     .string()
     .optional()
@@ -117,13 +119,16 @@ export const permissionsPlugin = definePlugin({
 
     async function resolveTarget(
       platform: 'ios' | 'android' | 'auto' | undefined,
-      bundleId: string | undefined
+      bundleId: string | undefined,
+      requestedDevice?: string,
     ): Promise<{ p: 'ios' | 'android'; id: string; deviceId: string } | string> {
       const connected = snapshotConnectedDeviceTarget(getConnectedDeviceTarget(ctx));
       const device = await resolveDevice(
         ctx,
         platform === 'auto' || !platform ? 'auto' : platform,
         connected,
+        undefined,
+        requestedDevice,
       );
       if (!device) return 'No simulator/emulator detected.';
       const p = device.platform;
@@ -139,8 +144,8 @@ export const permissionsPlugin = definePlugin({
     }
 
     function permissionMutationHandler(action: 'grant' | 'revoke') {
-      return async ({ service, platform, bundleId }: z.infer<typeof permissionServiceParams>) => {
-        const resolved = await resolveTarget(platform, bundleId);
+      return async ({ service, platform, device, bundleId }: z.infer<typeof permissionServiceParams>) => {
+        const resolved = await resolveTarget(platform, bundleId, device);
         if (typeof resolved === 'string') return resolved;
         const { p, id } = resolved;
         if (p === 'ios') {
@@ -240,13 +245,14 @@ export const permissionsPlugin = definePlugin({
       annotations: { readOnlyHint: true },
       parameters: z.object({
         platform: z.enum(['ios', 'android', 'auto']).default('auto').describe('Target platform'),
+        device: deviceParam,
         bundleId: z
           .string()
           .optional()
           .describe('Bundle ID (iOS) or package name (Android). Auto-detected if omitted.'),
       }),
-      handler: async ({ platform, bundleId }) => {
-        const resolved = await resolveTarget(platform, bundleId);
+      handler: async ({ platform, device, bundleId }) => {
+        const resolved = await resolveTarget(platform, bundleId, device);
         if (typeof resolved === 'string') return resolved;
         const { p, id } = resolved;
         const perms = await fetchPermissions(p, id, resolved.deviceId);
@@ -287,15 +293,16 @@ export const permissionsPlugin = definePlugin({
             'iOS: specific service to reset (e.g. "location"); omit to reset all. Android: permission name (e.g. "CAMERA"); omit to reset all runtime permissions.'
           ),
         platform: z.enum(['ios', 'android', 'auto']).default('auto').describe('Target platform'),
+        device: deviceParam,
         bundleId: z
           .string()
           .optional()
           .describe('Bundle ID (iOS) or package name (Android). Auto-detected if omitted.'),
       }),
-      handler: async ({ service, platform, bundleId }) => {
+      handler: async ({ service, platform, device, bundleId }) => {
         let resolved: Awaited<ReturnType<typeof resolveTarget>>;
         try {
-          resolved = await resolveTarget(platform, bundleId);
+          resolved = await resolveTarget(platform, bundleId, device);
         } catch (err) {
           return `Failed to reset permissions: ${err instanceof Error ? err.message : String(err)}`;
         }

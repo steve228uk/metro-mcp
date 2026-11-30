@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { definePlugin } from '../plugin.js';
 import {
   adbPrefix,
+  deviceParam,
   getConnectedDeviceTarget,
   resolveDevice,
 } from '../utils/device-discovery.js';
@@ -22,8 +23,8 @@ export const filesystemPlugin = definePlugin({
     '(Documents, Library/Caches, temp). Supports iOS Simulator and Android.',
 
   async setup(ctx) {
-    const resolveTarget = (platform: 'ios' | 'android' | 'auto') =>
-      resolveDevice(ctx, platform, getConnectedDeviceTarget(ctx));
+    const resolveTarget = (platform: 'ios' | 'android' | 'auto', device?: string) =>
+      resolveDevice(ctx, platform, getConnectedDeviceTarget(ctx), undefined, device);
 
     function assertSafePath(p: string): void {
       if (p.split('/').includes('..')) {
@@ -91,17 +92,19 @@ export const filesystemPlugin = definePlugin({
             'Required for iOS; used for Android private-directory resolution.'
           ),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ bundleId, platform }) => {
+      handler: async ({ bundleId, platform, device }) => {
         let target: Awaited<ReturnType<typeof resolveTarget>> = null;
         try {
-          target = await resolveTarget(platform);
+          target = await resolveTarget(platform, device);
         } catch (error) {
           // Directory discovery has an in-app fallback that works without a
           // local device transport. Keep explicit iOS strict because its
           // bundle container path must come from simctl; auto and Android may
-          // continue through the connected app.
-          if (platform === 'ios') throw error;
+          // continue through the connected app. A named device is strict too:
+          // the connected app may run on another device.
+          if (platform === 'ios' || device) throw error;
           target = null;
         }
         if (!target && platform === 'ios') {
@@ -143,6 +146,16 @@ export const filesystemPlugin = definePlugin({
               temp:      `${home}/cache`,
             };
           } catch {}
+        }
+
+        // The in-app fallback reads whichever app is connected, which may not
+        // run on the named device.
+        if (device) {
+          return {
+            error: bundleId
+              ? `Failed to read app directories from device "${target?.id ?? device}" via adb`
+              : 'bundleId is required when device is set',
+          };
         }
 
         try {
@@ -192,13 +205,14 @@ export const filesystemPlugin = definePlugin({
             'Required when path is omitted; also used for Android run-as access.'
           ),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
         recursive: z
           .boolean()
           .default(false)
           .describe('Recursively list subdirectories (returns raw text)'),
       }),
-      handler: async ({ path, bundleId, platform, recursive }) => {
-        const target = await resolveTarget(platform);
+      handler: async ({ path, bundleId, platform, device, recursive }) => {
+        const target = await resolveTarget(platform, device);
         if (!target) return { error: 'No simulator/emulator detected' };
         const p = target.platform;
 
@@ -242,6 +256,7 @@ export const filesystemPlugin = definePlugin({
           .optional()
           .describe('App package name (Android, for run-as access to private files)'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
         encoding: z
           .enum(['utf8', 'base64'])
           .default('utf8')
@@ -251,10 +266,10 @@ export const filesystemPlugin = definePlugin({
           .default(MAX_BYTES_DEFAULT)
           .describe('Maximum bytes to read (default 50 KB, hard cap 1 MB)'),
       }),
-      handler: async ({ path, bundleId, platform, encoding, maxBytes }) => {
+      handler: async ({ path, bundleId, platform, device, encoding, maxBytes }) => {
         assertSafePath(path);
         const limit = Math.min(maxBytes, MAX_BYTES_CAP);
-        const target = await resolveTarget(platform);
+        const target = await resolveTarget(platform, device);
         if (!target) return { error: 'No simulator/emulator detected' };
         const p = target.platform;
 
@@ -299,10 +314,11 @@ export const filesystemPlugin = definePlugin({
           .optional()
           .describe('App package name (Android, for run-as)'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ path, bundleId, platform }) => {
+      handler: async ({ path, bundleId, platform, device }) => {
         assertSafePath(path);
-        const target = await resolveTarget(platform);
+        const target = await resolveTarget(platform, device);
         if (!target) return { error: 'No simulator/emulator detected' };
         const p = target.platform;
 
@@ -334,16 +350,17 @@ export const filesystemPlugin = definePlugin({
           .optional()
           .describe('App package name (Android, for run-as)'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
         confirm: z
           .boolean()
           .describe('Must be set to true to confirm the deletion'),
       }),
-      handler: async ({ path, bundleId, platform, confirm }) => {
+      handler: async ({ path, bundleId, platform, device, confirm }) => {
         if (!confirm) {
           return { error: 'Deletion not confirmed. Pass confirm: true to proceed.' };
         }
         assertSafePath(path);
-        const target = await resolveTarget(platform);
+        const target = await resolveTarget(platform, device);
         if (!target) return { error: 'No simulator/emulator detected' };
         const p = target.platform;
 
