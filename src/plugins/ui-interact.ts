@@ -11,6 +11,7 @@ import {
   buildFiberReadExpression,
 } from '../utils/fiber.js';
 import {
+  deviceParam,
   discoverAndroidDevices,
   discoverBootedSimulators,
   getConnectedDeviceTarget,
@@ -50,8 +51,8 @@ export const uiInteractPlugin = definePlugin({
   description: 'UI automation via React handlers, SimView, IDB, and adb',
 
   async setup(ctx) {
-    const resolveTarget = (platform: 'ios' | 'android' | 'auto') =>
-      resolveDevice(ctx, platform, getConnectedDeviceTarget(ctx));
+    const resolveTarget = (platform: 'ios' | 'android' | 'auto', device?: string) =>
+      resolveDevice(ctx, platform, getConnectedDeviceTarget(ctx), undefined, device);
     const nativeInput = new NativeInputController({
       projectRoot: typeof ctx.config.projectRoot === 'string' ? ctx.config.projectRoot : undefined,
       config: (ctx.config.input ?? {}) as NativeInputConfig,
@@ -63,14 +64,18 @@ export const uiInteractPlugin = definePlugin({
       const outcome = dispatch.status === 'handled' ? action : `${action} failed`;
       return `${outcome} [backend=${dispatch.backend}, dispatch=${dispatch.dispatch}, dispatched=${dispatch.dispatched}, status=${dispatch.status}]${dispatch.message ? `: ${dispatch.message}` : ''}`;
     };
-    const prepareExplicitTarget = async (platform: 'ios' | 'android'): Promise<PreparedTarget> => {
+    const prepareExplicitTarget = async (
+      requestedPlatform: 'ios' | 'android' | 'auto',
+      device?: string,
+    ): Promise<PreparedTarget> => {
       const connectedSnapshot = snapshotConnectedDeviceTarget(getConnectedDeviceTarget(ctx));
       const hasConnectedSnapshot = connectedSnapshot !== undefined;
       const targetId = connectedSnapshot?.id?.trim();
       const logicalId = connectedSnapshot?.reactNative?.logicalDeviceId?.trim();
       const generation = ctx.getRuntimeGeneration?.();
-      const target = await resolveDevice(ctx, platform, connectedSnapshot);
-      const sameId = (left: string, right: string, idPlatform: 'ios' | 'android') =>
+      const target = await resolveDevice(ctx, requestedPlatform, connectedSnapshot, undefined, device);
+      const platform = target?.platform ?? requestedPlatform;
+      const sameId = (left: string, right: string, idPlatform: 'ios' | 'android' | 'auto') =>
         idPlatform === 'ios'
           ? left.toLowerCase() === right.toLowerCase()
           : left === right;
@@ -184,11 +189,12 @@ export const uiInteractPlugin = definePlugin({
         x: z.number().optional().describe('X coordinate'),
         y: z.number().optional().describe('Y coordinate'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ label, x, y, platform }) => {
+      handler: async ({ label, x, y, platform, device }) => {
         // ── Coordinate tap ──────────────────────────────────────────────────
         if (x !== undefined && y !== undefined) {
-          const target = await resolveTarget(platform);
+          const target = await resolveTarget(platform, device);
           if (!target) return 'No simulator/emulator detected.';
           const dispatch = await nativeInput.tap(target, x, y);
           return nativeResult(`Tapped at (${x}, ${y})`, dispatch);
@@ -197,7 +203,7 @@ export const uiInteractPlugin = definePlugin({
         if (!label) return 'Provide a label/testID or x,y coordinates.';
 
         // ── Label/testID tap: CDP fiber tree (works on both platforms) ───────
-        const prepared = platform === 'auto' ? undefined : await prepareExplicitTarget(platform);
+        const prepared = platform === 'auto' && !device ? undefined : await prepareExplicitTarget(platform, device);
         const jsLabel = JSON.stringify(label);
         const tapped = canUsePreparedReact(prepared) && await ctx.evalInApp(`
           (function() {
@@ -211,7 +217,7 @@ export const uiInteractPlugin = definePlugin({
         });
         if (tapped) return `Tapped "${label}"`;
 
-        const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform);
+        const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
 
         const dispatch = await nativeInput.tapLabel(target, label);
@@ -230,10 +236,11 @@ export const uiInteractPlugin = definePlugin({
           .optional()
           .describe('testID or accessibilityLabel of the TextInput to target (defaults to first visible input)'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ text, testID, platform }) => {
+      handler: async ({ text, testID, platform, device }) => {
         // ── CDP: find TextInput and call onChangeText ─────────────────────────
-        const prepared = platform === 'auto' ? undefined : await prepareExplicitTarget(platform);
+        const prepared = platform === 'auto' && !device ? undefined : await prepareExplicitTarget(platform, device);
         const jsText = JSON.stringify(text);
         const jsTestID = testID ? JSON.stringify(testID) : 'null';
         const typed = canUsePreparedReact(prepared) && await ctx.evalInApp(buildFiberReadExpression(`
@@ -261,7 +268,7 @@ export const uiInteractPlugin = definePlugin({
         });
         if (typed) return `Typed "${text}"`;
 
-        const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform);
+        const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
         const dispatch = await nativeInput.typeText(target, text);
         return nativeResult(`Typed "${text}"`, dispatch);
@@ -278,12 +285,13 @@ export const uiInteractPlugin = definePlugin({
         y: z.number().optional().describe('Y coordinate'),
         duration: z.number().default(1000).describe('Duration in milliseconds'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ label, x, y, duration, platform }) => {
+      handler: async ({ label, x, y, duration, platform, device }) => {
         // ── CDP: find element by label/testID and call onLongPress ────────────
         const hasCoordinates = x !== undefined && y !== undefined;
-        const prepared = label && !hasCoordinates && platform !== 'auto'
-          ? await prepareExplicitTarget(platform)
+        const prepared = label && !hasCoordinates && (platform !== 'auto' || device)
+          ? await prepareExplicitTarget(platform, device)
           : undefined;
         if (label && !hasCoordinates) {
           const jsLabel = JSON.stringify(label);
@@ -302,14 +310,14 @@ export const uiInteractPlugin = definePlugin({
 
         // ── Coordinate fallbacks ──────────────────────────────────────────────
         if (x !== undefined && y !== undefined) {
-          const target = await resolveTarget(platform);
+          const target = await resolveTarget(platform, device);
           if (!target) return 'No simulator/emulator detected.';
           const dispatch = await nativeInput.longPress(target, x, y, duration);
           return nativeResult(`Long pressed at (${x}, ${y}) for ${duration}ms`, dispatch);
         }
 
         if (label) {
-          const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform);
+          const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform, device);
           if (!target) return 'No simulator/emulator detected.';
           const dispatch = await nativeInput.longPressLabel(target, label, duration);
           return nativeResult(`Long pressed "${label}"`, dispatch);
@@ -326,10 +334,11 @@ export const uiInteractPlugin = definePlugin({
       parameters: z.object({
         direction: z.enum(['up', 'down', 'left', 'right']).describe('Swipe direction'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ direction, platform }) => {
+      handler: async ({ direction, platform, device }) => {
         let result: string | null = null;
-        const prepared = platform === 'auto' ? undefined : await prepareExplicitTarget(platform);
+        const prepared = platform === 'auto' && !device ? undefined : await prepareExplicitTarget(platform, device);
 
         // ── CDP: find ScrollView and invoke scrollTo on its native node ────────
         const jsDir = JSON.stringify(direction);
@@ -380,7 +389,7 @@ export const uiInteractPlugin = definePlugin({
         if (scrolled) result = `Swiped ${direction}`;
 
         if (!result) {
-          const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform);
+          const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform, device);
           if (!target) return 'No simulator/emulator detected.';
           // ── Native fallback using current device geometry ───────────────────
           const dispatch = await nativeInput.swipeDirection(target, direction, 300);
@@ -412,10 +421,11 @@ export const uiInteractPlugin = definePlugin({
           .enum(['HOME', 'BACK', 'VOLUME_UP', 'VOLUME_DOWN', 'POWER', 'ENTER', 'DELETE'])
           .describe('Button to press'),
         platform: z.enum(['ios', 'android', 'auto']).default('auto'),
+        device: deviceParam,
       }),
-      handler: async ({ button, platform }) => {
-        const prepared = (button === 'ENTER' || button === 'DELETE') && platform !== 'auto'
-          ? await prepareExplicitTarget(platform)
+      handler: async ({ button, platform, device }) => {
+        const prepared = (button === 'ENTER' || button === 'DELETE') && (platform !== 'auto' || device)
+          ? await prepareExplicitTarget(platform, device)
           : undefined;
         // ── ENTER/DELETE: bounded CDP handler on every platform ───────────────
         if (button === 'ENTER' || button === 'DELETE') {
@@ -522,7 +532,7 @@ export const uiInteractPlugin = definePlugin({
           if (handled) return `Pressed ${button}`;
         }
 
-        const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform);
+        const target = prepared ? preparedNativeTarget(prepared) : await resolveTarget(platform, device);
         if (!target) return 'No simulator/emulator detected.';
 
         const dispatch = await nativeInput.button(target, button);

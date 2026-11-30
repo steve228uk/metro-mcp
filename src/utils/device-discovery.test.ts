@@ -296,6 +296,53 @@ describe('device discovery', () => {
     })).rejects.toThrow('Ambiguous available devices across iOS and Android');
   });
 
+  describe('explicit device', () => {
+    const bothPlatforms = () => runnerFor({
+      ios: [iosInventory([
+        { name: 'iPhone 16', udid: 'IOS-16', state: 'Booted' },
+      ])],
+      android: 'List of devices attached\nemulator-42\tdevice model:Pixel_8\nemulator-44\toffline\n',
+    });
+    const unmatchedTarget = {
+      deviceName: 'Unknown device',
+      reactNative: { logicalDeviceId: 'opaque-inspector-id' },
+    };
+
+    test('selects the named device and its platform despite cross-platform ambiguity', async () => {
+      await expect(resolveDevice(bothPlatforms(), 'auto', unmatchedTarget, undefined, 'emulator-42'))
+        .resolves.toMatchObject({ platform: 'android', id: 'emulator-42' });
+      await expect(resolveDevice(bothPlatforms(), 'auto', unmatchedTarget, undefined, 'ios-16'))
+        .resolves.toMatchObject({ platform: 'ios', id: 'IOS-16' });
+    });
+
+    test('never falls back when the named device is missing, offline, or on another platform', async () => {
+      await expect(resolveDevice(bothPlatforms(), 'auto', undefined, undefined, 'emulator-99'))
+        .rejects.toThrow('Device "emulator-99" is not an available booted iOS simulator or Android device. Available: IOS-16, emulator-42.');
+      await expect(resolveDevice(bothPlatforms(), 'auto', undefined, undefined, 'emulator-44'))
+        .rejects.toThrow('Android device "emulator-44" is offline; refusing to select another device.');
+      await expect(resolveDevice(bothPlatforms(), 'android', undefined, undefined, 'IOS-16'))
+        .rejects.toThrow('Device "IOS-16" is not an available Android device.');
+    });
+
+    test('treats a missing tool as an empty inventory but reports real discovery failures', async () => {
+      const androidOnly = (options: Parameters<typeof runnerFor>[0]) => runnerFor({
+        android: 'List of devices attached\nemulator-42\tdevice model:Pixel_8\n',
+        ...options,
+      });
+      await expect(resolveDevice(androidOnly({ iosUnavailable: true }), 'auto', undefined, undefined, 'emulator-42'))
+        .resolves.toMatchObject({ platform: 'android', id: 'emulator-42' });
+      await expect(resolveDevice(androidOnly({ iosUnavailable: true }), 'auto', undefined, undefined, 'IOS-16'))
+        .rejects.toThrow('Device "IOS-16" is not an available booted iOS simulator or Android device. Available: emulator-42.');
+      await expect(resolveDevice(androidOnly({ iosFailure: true }), 'auto', undefined, undefined, 'IOS-16'))
+        .rejects.toThrow('Unable to verify device "IOS-16" because iOS simulator discovery failed.');
+    });
+
+    test('keeps the ambiguity error, with a fix hint, when no device is named', async () => {
+      await expect(resolveDevice(bothPlatforms(), 'auto', unmatchedTarget))
+        .rejects.toThrow('Pass `platform: "ios" | "android"` or `device: "<serial|udid>"` to choose one.');
+    });
+  });
+
   test('reports ambiguity when no target is connected and both platforms have candidates', async () => {
     const runner = runnerFor({
       ios: [iosInventory([
